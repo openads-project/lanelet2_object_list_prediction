@@ -201,8 +201,11 @@ std::pair<double, std::vector<std::pair<double, double>>> limitedMotionAlongRout
             std::sqrt(std::max(0.0, std::pow(leader_speed, 2) + 2.0 * max_deceleration * (gap_after_step - min_distance))));
       }
 
-      // Reaching the rear of the leader ahead in the previous step could not be avoided by braking
-      if (gap <= 0.0 && previous_gap > 0.0 && std::isfinite(previous_gap)) excess_speed = std::numeric_limits<double>::infinity();
+      // Reaching the rear of the leader ahead in the previous step could not be avoided by braking, unless the object is
+      // slower than the leader, which then cut in
+      if (gap <= 0.0 && previous_gap > 0.0 && std::isfinite(previous_gap) && speed > leader_speed) {
+        excess_speed = std::numeric_limits<double>::infinity();
+      }
       previous_gap = gap;
     }
 
@@ -308,6 +311,7 @@ std::vector<std::pair<double, double>> closestLeaderAlongRoute(const lanelet::ro
   bool any_leader = false;
   for (const Leader& leader : leaders) {
     if (leader.object == follower) continue;  // an object does not follow its own predictions
+    bool entered = false;                     // whether the leader was on the route at an earlier sample time
     for (std::size_t sample = 0; sample < leader.positions.size() && sample < closest.size(); ++sample) {
       // Distance along the route to the leader's rear, if the leader is on the route and heads along it
       const lanelet::BasicPoint2d& position = leader.positions[sample];
@@ -320,9 +324,11 @@ std::vector<std::pair<double, double>> closestLeaderAlongRoute(const lanelet::ro
         }
       }
 
-      // A leader that starts behind or beside the follower is never followed, and positions behind the follower's
-      // start are skipped. Otherwise, the leader counts if it is the closest one at this sample time.
-      if (distance && *distance <= 0.0 && sample == 0) break;
+      // A leader that enters the route behind or beside the follower, e.g. when catching up from behind, is never
+      // followed, and positions behind the follower's start are skipped. Otherwise, the leader counts if it is the closest
+      // one at this sample time.
+      if (distance && *distance <= 0.0 && !entered) break;
+      entered = entered || distance.has_value();
       if (!distance || *distance <= 0.0 || *distance >= closest[sample].first) continue;
       closest[sample] = {*distance, leader.speeds[sample]};
       any_leader = true;
