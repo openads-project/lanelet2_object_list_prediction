@@ -36,7 +36,7 @@ For stronger smoothing, increase `kHeadingMedianHalfWidth` to also ignore longer
 
 Before a curve, the object brakes with at most `max_longitudinal_deceleration_mps2`. After it, the object regains its current speed with at most `max_longitudinal_acceleration_mps2`. Predictions never get faster than the object is now. Both longitudinal limits are top-level parameters, as yielding uses them as well.
 
-A path is infeasible if the object is too fast to brake down for a curve ahead. Each infeasible path gets the probability `infeasible_prediction_probability`, and the feasible paths share the rest. With a probability of 0.0, infeasible paths are not published. If no path is feasible, `unmatched_object_prediction_mode` is used instead.
+A path is infeasible if the object is too fast to brake down for a curve ahead. Each infeasible path gets the probability `infeasible_prediction_probability`, and the feasible paths share the rest. With a probability of 0.0, infeasible paths are not published. If no path is feasible, the path for which the object is the least too fast counts as feasible, e.g. for a car taking a roundabout slightly faster than the limits allow. Only if all paths run into a leader, see [Following](#following), `unmatched_object_prediction_mode` is used instead.
 
 With `enable: false`, objects keep their current speed along each path.
 
@@ -60,7 +60,7 @@ Each prediction of another object is a possible leader, and so is ego. Ego's pla
 
 Behind a leader, the speed is limited so that braking with at most `max_longitudinal_deceleration_mps2` reaches the leader's speed `min_distance_m` behind its rear, assuming the leader keeps its speed. When the leader leaves the route or speeds up, the follower regains its current speed with at most `max_longitudinal_acceleration_mps2`. Without a leader on a route, the prediction does not change.
 
-A path is infeasible if its object runs into a leader despite braking, e.g. when approaching too fast. Getting closer than `min_distance_m`, e.g. when a leader cuts in, keeps the path feasible, as the object still brakes behind the leader. As for curves, see [Motion limits](#motion-limits), an infeasible path gets `infeasible_prediction_probability`, and without any feasible path the object gets the fallback prediction.
+A path is infeasible if its object runs into a leader despite braking, e.g. when approaching too fast. Getting closer than `min_distance_m`, e.g. when a leader cuts in, keeps the path feasible, as the object still brakes behind the leader. As for curves, see [Motion limits](#motion-limits), an infeasible path gets `infeasible_prediction_probability`, but it never counts as feasible when no path is.
 
 With `enable: false`, objects do not follow.
 

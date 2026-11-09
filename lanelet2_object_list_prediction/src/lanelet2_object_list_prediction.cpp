@@ -144,10 +144,10 @@ constexpr int kSimulationStepsPerSample = 10;  // steps short enough not to skip
 // `max_deceleration` early enough to pass curves, cut as far as its `width` allows, with at most
 // `max_lateral_acceleration`, to stop at `stop_distance`
 // and to stay `min_distance` behind its leader, and accelerates with at most `max_acceleration` back towards its initial
-// speed. Also returns whether the initial speed allows braking early enough for curves and the stop, and to not run
-// into the leader. `leader` holds the distance to the leader's rear and the leader's speed, at the start and at each
-// sample time.
-std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
+// speed. Also returns by how much the initial speed exceeds the highest speed that allows braking early enough for curves
+// and the stop, feasible if not positive, or infinity if running into the leader cannot be avoided. `leader` holds the
+// distance to the leader's rear and the leader's speed, at the start and at each sample time.
+std::pair<double, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
     const lanelet::routing::LaneletPath& route,
     double start_arc_length,
     double width,
@@ -174,7 +174,7 @@ std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
     }
   }
 
-  bool feasible = speed <= speed_limits.front();
+  double excess_speed = speed - speed_limits.front();
 
   // Simulate in small time steps, braking or accelerating towards the next speed limit. Behind a leader, the speed is
   // also limited so that braking reaches the leader's speed `min_distance` behind it, assuming it keeps its speed.
@@ -202,7 +202,7 @@ std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
       }
 
       // Reaching the rear of the leader ahead in the previous step could not be avoided by braking
-      if (gap <= 0.0 && previous_gap > 0.0 && std::isfinite(previous_gap)) feasible = false;
+      if (gap <= 0.0 && previous_gap > 0.0 && std::isfinite(previous_gap)) excess_speed = std::numeric_limits<double>::infinity();
       previous_gap = gap;
     }
 
@@ -211,7 +211,7 @@ std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
     distance += speed * dt;
     if (step % kSimulationStepsPerSample == 0) motion.emplace_back(distance, speed);
   }
-  return {feasible, motion};
+  return {excess_speed, motion};
 }
 
 constexpr double kStopLineMaxOffsetM = 5.0;  // stop lines further away from a route belong to another branch
@@ -913,6 +913,7 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
     const std::vector<Leader>& leaders,
     const builtin_interfaces::msg::Time& base_time) const {
   std::vector<perception_msgs::msg::ObjectStatePrediction> predictions;
+  std::vector<double> excess_speeds;  // per prediction, by how much the object is too fast for it
   double speed = 0.0;
   double front_offset = 0.0;  // from the object's position to its front
   double width = 0.0;
@@ -948,16 +949,15 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
                                 sample_count, lanelet_match_max_yaw_diff_deg_ * M_PI / 180.0);
 
     // Travel distance and speed at each sample
-    bool feasible = true;
+    double excess_speed = 0.0;
     std::vector<std::pair<double, double>> motion;
     if ((motion_limits_enable_ || std::isfinite(stop_distance) || !leader.empty()) &&
         max_travel_distance > std::numeric_limits<double>::epsilon()) {
-      std::tie(feasible, motion) = limitedMotionAlongRoute(
+      std::tie(excess_speed, motion) = limitedMotionAlongRoute(
           lanelet_route, match.start_arc_length, width, speed, prediction_sample_interval_s_, sample_count,
           motion_limits_enable_ ? motion_limits_max_lateral_acceleration_mps2_ : std::numeric_limits<double>::infinity(),
           max_longitudinal_acceleration_mps2_, max_longitudinal_deceleration_mps2_, stop_distance, leader,
           following_min_distance_m_);
-      if (!feasible && infeasible_prediction_probability_ <= 0.0) continue;  // not published without probability
     } else {
       for (std::size_t sample_index = 0; sample_index < sample_count; ++sample_index) {
         motion.emplace_back(speed * prediction_sample_interval_s_ * static_cast<double>(sample_index + 1), speed);
@@ -975,22 +975,32 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
                                                             motion[sample_index].first, motion[sample_index].second, lane_offset,
                                                             base_time, sample_index));
     }
-    prediction.probability = feasible ? 1.0 : 0.0;  // marks feasibility until the probabilities are assigned below
     predictions.push_back(prediction);
+    excess_speeds.push_back(excess_speed);
+  }
+
+  // Without any feasible prediction, the one exceeding the limits least counts as feasible, e.g. for an object taking a
+  // roundabout slightly faster than the limits allow. Running into a leader never counts as feasible.
+  const auto least_excess_speed = std::min_element(excess_speeds.begin(), excess_speeds.end());
+  if (least_excess_speed != excess_speeds.end() && std::isfinite(*least_excess_speed)) {
+    *least_excess_speed = std::min(*least_excess_speed, 0.0);
   }
 
   // Infeasible predictions get the configured probability, feasible ones share the rest equally. Infeasible predictions
-  // without probability (e.g. <= 0.0) are not published. Without any feasible prediction, the object gets the fallback
-  // prediction instead.
+  // without probability (e.g. <= 0.0) are not published. If all predictions run into a leader, the object gets the
+  // fallback prediction instead.
   const auto count = static_cast<double>(predictions.size());
   const auto feasible_count = static_cast<double>(
-      std::count_if(predictions.begin(), predictions.end(), [](const auto& prediction) { return prediction.probability > 0.0; }));
+      std::count_if(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return excess_speed <= 0.0; }));
   if (feasible_count == 0.0) return {};
   const double infeasible_probability = std::min(infeasible_prediction_probability_, 1.0 / count);
   const double feasible_probability = (1.0 - (count - feasible_count) * infeasible_probability) / feasible_count;
-  for (perception_msgs::msg::ObjectStatePrediction& prediction : predictions) {
-    prediction.probability = prediction.probability > 0.0 ? feasible_probability : infeasible_probability;
+  for (std::size_t i = 0; i < predictions.size(); ++i) {
+    predictions[i].probability = excess_speeds[i] <= 0.0 ? feasible_probability : infeasible_probability;
   }
+  predictions.erase(std::remove_if(predictions.begin(), predictions.end(),
+                                   [](const auto& prediction) { return prediction.probability <= 0.0; }),
+                    predictions.end());
   return predictions;
 }
 
