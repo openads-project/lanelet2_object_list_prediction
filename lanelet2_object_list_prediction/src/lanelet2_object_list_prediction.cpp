@@ -221,8 +221,10 @@ constexpr double kStopLineMaxOffsetM = 5.0;  // stop lines further away from a r
 // before a junction, while its stop line can lie on a following lanelet. Without a stop line, the object stops at the
 // end of the regulated lanelet. It yields if another route or ego's route passes a priority lanelet, i.e. a right-of-way
 // lanelet of the rule or a lanelet following it, and then overlaps a non-priority lanelet of the route beyond the stop.
+// Stops closer than `braking_distance` are ignored, as the object is too fast to yield there and drives on.
 double yieldStopDistance(const lanelet::routing::LaneletPath& route,
                          double front_arc_length,
+                         double braking_distance,
                          const lanelet::routing::RoutingGraph& routing_graph,
                          const std::vector<lanelet::routing::LaneletPath>& priority_routes,
                          const std::vector<lanelet::BasicPoint2d>& ego_route) {
@@ -250,7 +252,7 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
       } else if (i >= previous.size()) {
         stop_arc_length = lanelet_ends[i - previous.size()];
       }
-      if (stop_arc_length < front_arc_length || stop_arc_length - front_arc_length >= stop_distance) continue;
+      if (stop_arc_length - front_arc_length < braking_distance || stop_arc_length - front_arc_length >= stop_distance) continue;
 
       // Priority lanelets, and the conflict area: the non-priority route lanelets beyond the stop
       lanelet::ConstLanelets priority = rule->rightOfWayLanelets();
@@ -936,10 +938,11 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
     for (const auto& route : other.routes) priority_routes.push_back(route.second);
   }
 
+  const double braking_distance = speed * speed / (2.0 * max_longitudinal_deceleration_mps2_);  // to stop from the current speed
   for (const auto& [match, lanelet_route] : prediction_object.routes) {
     // Distance to stop at a yield line for conflicting priority traffic
     const double stop_distance = yielding_enable_ && !match.opposite_direction
-                                     ? yieldStopDistance(lanelet_route, match.start_arc_length + front_offset,
+                                     ? yieldStopDistance(lanelet_route, match.start_arc_length + front_offset, braking_distance,
                                                          *match.routing_graph, priority_routes, ego_route)
                                      : std::numeric_limits<double>::infinity();
 
