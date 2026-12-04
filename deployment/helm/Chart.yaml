@@ -1,9 +1,9 @@
 apiVersion: v2
 name: lanelet2-object-list-prediction
-version: 2.0.0
-appVersion: 2.0.0
+version: 2.0.1
+appVersion: 2.0.1
 description: ROS 2 Object List Prediction for Automated Driving based on Lanelet2
 dependencies:
   - repository: oci://ghcr.io/openads-project/openads-helm
     name: openadservice
-    version: 1.2.0
+    version: 1.3.0
