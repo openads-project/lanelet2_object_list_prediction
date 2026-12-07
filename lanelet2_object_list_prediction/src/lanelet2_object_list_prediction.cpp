@@ -224,10 +224,10 @@ constexpr double kStopLineMaxOffsetM = 5.0;  // stop lines further away from a r
 // before a junction, while its stop line can lie on a following lanelet. Without a stop line, the object stops at the
 // end of the regulated lanelet. It yields if another route or ego's route passes a priority lanelet, i.e. a right-of-way
 // lanelet of the rule or a lanelet following it, and then overlaps a non-priority lanelet of the route beyond the stop.
-// Stops closer than `braking_distance` are ignored, as the object is too fast to yield there and drives on.
+// Stops closer than `min_stop_distance` are ignored, e.g. those the object is too fast to yield at.
 double yieldStopDistance(const lanelet::routing::LaneletPath& route,
                          double front_arc_length,
-                         double braking_distance,
+                         double min_stop_distance,
                          const lanelet::routing::RoutingGraph& routing_graph,
                          const std::vector<lanelet::routing::LaneletPath>& priority_routes,
                          const std::vector<lanelet::BasicPoint2d>& ego_route) {
@@ -255,7 +255,7 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
       } else if (i >= previous.size()) {
         stop_arc_length = lanelet_ends[i - previous.size()];
       }
-      if (stop_arc_length - front_arc_length < braking_distance || stop_arc_length - front_arc_length >= stop_distance) continue;
+      if (stop_arc_length - front_arc_length < min_stop_distance || stop_arc_length - front_arc_length >= stop_distance) continue;
 
       // Priority lanelets, and the conflict area: the non-priority route lanelets beyond the stop
       lanelet::ConstLanelets priority = rule->rightOfWayLanelets();
@@ -293,10 +293,12 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
 // Distance along `route` from the follower's front at `front_arc_length` to the rear of the closest leader, and that
 // leader's speed, at the start and at each sample time; infinite distance while there is no leader. A leader is on the
 // route while it is inside the route's lanelets and its yaw differs from the centerline's by at most `max_yaw_diff`, as
-// for matching objects to lanelets, so traffic crossing or against the route is not followed. It must start ahead of
-// the follower's front. Returns an empty vector if no leader is ever on the route.
+// for matching objects to lanelets, so traffic crossing or against the route is not followed. When it is first on the
+// route, it must be ahead of the farthest the follower's front can be by then, `max_travel_per_sample` per sample, as
+// predictions never get faster than the current speed. Returns an empty vector if no leader is ever on the route.
 std::vector<std::pair<double, double>> closestLeaderAlongRoute(const lanelet::routing::LaneletPath& route,
                                                                double front_arc_length,
+                                                               double max_travel_per_sample,
                                                                const std::vector<Leader>& leaders,
                                                                const perception_msgs::msg::Object* follower,
                                                                std::size_t sample_count,
@@ -324,10 +326,10 @@ std::vector<std::pair<double, double>> closestLeaderAlongRoute(const lanelet::ro
         }
       }
 
-      // A leader that enters the route behind or beside the follower, e.g. when catching up from behind, is never
-      // followed, and positions behind the follower's start are skipped. Otherwise, the leader counts if it is the closest
-      // one at this sample time.
-      if (distance && *distance <= 0.0 && !entered) break;
+      // A leader that enters the route where the follower may already be, i.e. behind or beside it, is never followed,
+      // e.g. when catching up from behind or turning in behind it, and positions behind the follower's start are skipped.
+      // Otherwise, the leader counts if it is the closest one at this sample time.
+      if (distance && !entered && *distance <= max_travel_per_sample * static_cast<double>(sample)) break;
       entered = entered || distance.has_value();
       if (!distance || *distance <= 0.0 || *distance >= closest[sample].first) continue;
       closest[sample] = {*distance, leader.speeds[sample]};
@@ -944,18 +946,20 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
     for (const auto& route : other.routes) priority_routes.push_back(route.second);
   }
 
-  const double braking_distance = speed * speed / (2.0 * max_longitudinal_deceleration_mps2_);  // to stop from the current speed
-  for (const auto& [match, lanelet_route] : prediction_object.routes) {
+  // Prediction along a route, by how much the object is too fast for it, and the distance to where it stops to yield.
+  // Yield lines closer than `min_stop_distance` are ignored.
+  const auto predict_route = [&](const auto& match, const lanelet::routing::LaneletPath& lanelet_route,
+                                 double min_stop_distance) {
     // Distance to stop at a yield line for conflicting priority traffic
     const double stop_distance = yielding_enable_ && !match.opposite_direction
-                                     ? yieldStopDistance(lanelet_route, match.start_arc_length + front_offset, braking_distance,
+                                     ? yieldStopDistance(lanelet_route, match.start_arc_length + front_offset, min_stop_distance,
                                                          *match.routing_graph, priority_routes, ego_route)
                                      : std::numeric_limits<double>::infinity();
 
     // Closest leader ahead on the route
     const std::vector<std::pair<double, double>> leader =
-        closestLeaderAlongRoute(lanelet_route, match.start_arc_length + front_offset, leaders, &prediction_object.object,
-                                sample_count, lanelet_match_max_yaw_diff_deg_ * M_PI / 180.0);
+        closestLeaderAlongRoute(lanelet_route, match.start_arc_length + front_offset, speed * prediction_sample_interval_s_,
+                                leaders, &prediction_object.object, sample_count, lanelet_match_max_yaw_diff_deg_ * M_PI / 180.0);
 
     // Travel distance and speed at each sample
     double excess_speed = 0.0;
@@ -984,20 +988,40 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
                                                             motion[sample_index].first, motion[sample_index].second, lane_offset,
                                                             base_time, sample_index));
     }
+    return std::make_tuple(prediction, excess_speed, stop_distance);
+  };
+
+  // A yield line the object is too fast to stop at makes a route infeasible, as the object rather takes another route,
+  // e.g. drives straight on instead of turning across priority traffic. Only if no route is feasible this way, the
+  // object is too fast to yield wherever it goes and drives on, ignoring the yield lines closer than its braking distance.
+  const double braking_distance = speed * speed / (2.0 * max_longitudinal_deceleration_mps2_);  // to stop from the current speed
+  std::vector<bool> too_late_to_yield;  // per prediction, whether it stops at a yield line within the braking distance
+  for (const auto& [match, lanelet_route] : prediction_object.routes) {
+    const auto [prediction, excess_speed, stop_distance] = predict_route(match, lanelet_route, 0.0);
     predictions.push_back(prediction);
     excess_speeds.push_back(excess_speed);
+    too_late_to_yield.push_back(stop_distance < braking_distance);
+  }
+  if (std::none_of(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return excess_speed <= 0.0; })) {
+    for (std::size_t i = 0; i < predictions.size(); ++i) {
+      if (!too_late_to_yield[i]) continue;
+      const auto& [match, lanelet_route] = prediction_object.routes[i];
+      std::tie(predictions[i], excess_speeds[i], std::ignore) = predict_route(match, lanelet_route, braking_distance);
+    }
   }
 
   // Without any feasible prediction, the one exceeding the limits least counts as feasible, e.g. for an object taking a
-  // roundabout slightly faster than the limits allow. Running into a leader never counts as feasible.
+  // roundabout slightly faster than the limits allow. This only applies if all predictions merely exceed the motion
+  // limits: if one runs into a leader, another route that only exceeds them is not more likely to be taken.
   const auto least_excess_speed = std::min_element(excess_speeds.begin(), excess_speeds.end());
-  if (least_excess_speed != excess_speeds.end() && std::isfinite(*least_excess_speed)) {
+  if (std::all_of(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return std::isfinite(excess_speed); }) &&
+      least_excess_speed != excess_speeds.end()) {
     *least_excess_speed = std::min(*least_excess_speed, 0.0);
   }
 
   // Infeasible predictions get the configured probability, feasible ones share the rest equally. Infeasible predictions
-  // without probability (e.g. <= 0.0) are not published. If all predictions run into a leader, the object gets the
-  // fallback prediction instead.
+  // without probability (e.g. <= 0.0) are not published. Without any feasible prediction, the object gets the fallback
+  // prediction instead.
   const auto count = static_cast<double>(predictions.size());
   const auto feasible_count = static_cast<double>(
       std::count_if(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return excess_speed <= 0.0; }));
