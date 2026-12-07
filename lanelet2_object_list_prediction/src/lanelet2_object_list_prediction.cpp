@@ -997,10 +997,13 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
   const double braking_distance = speed * speed / (2.0 * max_longitudinal_deceleration_mps2_);  // to stop from the current speed
   std::vector<bool> too_late_to_yield;  // per prediction, whether it stops at a yield line within the braking distance
   for (const auto& [match, lanelet_route] : prediction_object.routes) {
-    const auto [prediction, excess_speed, stop_distance] = predict_route(match, lanelet_route, 0.0);
+    auto [prediction, excess_speed, stop_distance] = predict_route(match, lanelet_route, 0.0);
+    too_late_to_yield.push_back(stop_distance < braking_distance);
+    if (too_late_to_yield.back()) {
+      excess_speed = std::max(excess_speed, speed - std::sqrt(2.0 * max_longitudinal_deceleration_mps2_ * stop_distance));
+    }
     predictions.push_back(prediction);
     excess_speeds.push_back(excess_speed);
-    too_late_to_yield.push_back(stop_distance < braking_distance);
   }
   if (std::none_of(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return excess_speed <= 0.0; })) {
     for (std::size_t i = 0; i < predictions.size(); ++i) {
