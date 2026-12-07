@@ -38,6 +38,8 @@ Before a curve, the object brakes with at most `max_longitudinal_deceleration_mp
 
 A path is infeasible if the object is too fast to brake down for a curve ahead. Each infeasible path gets the probability `infeasible_prediction_probability`, and the feasible paths share the rest. With a probability of 0.0, infeasible paths are not published. If no path is feasible and all of them are only too fast, the path for which the object is the least too fast counts as feasible, e.g. for a car taking a roundabout slightly faster than the limits allow. If a path runs into a leader, see [Following](#following), `unmatched_object_prediction_mode` is used instead.
 
+Predictions within 1.5 m of each other at every sample, about half a lane width, show the same path, e.g. routes branching beyond the prediction horizon or routes from overlapping lanelets, see [Lane coverage matching](#lane-coverage-matching). Each path is published once and gets one share of the probability. The most feasible prediction is kept, on a tie the one matched to the lanelet best aligned with the object.
+
 With `enable: false`, objects keep their current speed along each path.
 
 ## Yielding
@@ -66,7 +68,7 @@ With `enable: false`, objects do not follow.
 
 ## Lane coverage matching
 
-Instead of all lanelets within `lanelet_match_max_distance_m`, an object is matched to its nearest lanelets that pass the direction and traffic rule checks. Usually this is the lanelet its position lies on, and several where lanelets overlap, e.g. in junctions.
+Instead of all lanelets within `lanelet_match_max_distance_m`, an object is matched to its nearest lanelets that pass the direction and traffic rule checks. Usually this is the lanelet its position lies on, and several where lanelets overlap, e.g. in junctions. Where their routes lead into the same lanelets, the path is published once.
 
 A nearest lanelet only counts if at least `min_coverage` of the object's footprint lies on it, together with the lanelets connected to it ahead and behind that also lie under the footprint. A vehicle across the joint of two consecutive lanelets therefore counts fully, while a vehicle across the boundary of two neighboring lanes does not. The footprint is the object's box along the tracker's yaw. Objects without a footprint are matched to their nearest lanelets within `lanelet_match_max_distance_m`.
 

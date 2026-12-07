@@ -353,6 +353,27 @@ double relativeLaneOffset(const lanelet::ConstLanelet& lanelet, const lanelet::B
   return half_width > 0.0 ? std::clamp(arc.distance / half_width, -1.0, 1.0) : 0.0;
 }
 
+// Predictions this close at every sample show the same path: half a typical lane width, so they stay in the same lane
+constexpr double kSamePathMaxDistanceM = 1.5;
+
+// Position at each sample of a prediction
+std::vector<lanelet::BasicPoint2d> predictedPositions(const perception_msgs::msg::ObjectStatePrediction& prediction) {
+  std::vector<lanelet::BasicPoint2d> positions;
+  positions.reserve(prediction.states.size());
+  for (const perception_msgs::msg::ObjectState& state : prediction.states) {
+    const geometry_msgs::msg::Point position = perception_msgs::object_access::getPosition(state);
+    positions.emplace_back(position.x, position.y);
+  }
+  return positions;
+}
+
+// Whether two predictions, given by their positions at each sample, stay within kSamePathMaxDistanceM of each other
+bool samePath(const std::vector<lanelet::BasicPoint2d>& a, const std::vector<lanelet::BasicPoint2d>& b) {
+  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& p, const auto& q) {
+           return (p - q).squaredNorm() <= kSamePathMaxDistanceM * kSamePathMaxDistanceM;
+         });
+}
+
 using BoostPolygon = boost::geometry::model::polygon<OverlayPoint>;
 using BoostMultiPolygon = boost::geometry::model::multi_polygon<BoostPolygon>;
 
@@ -1012,6 +1033,33 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
       std::tie(predictions[i], excess_speeds[i], std::ignore) = predict_route(match, lanelet_route, braking_distance);
     }
   }
+
+  // Predictions within kSamePathMaxDistanceM of each other show the same path, e.g. routes branching beyond the horizon
+  // or matches on overlapping lanelets. Each path is kept once and gets one share of the probability. The most feasible
+  // prediction is kept, on a tie the one matched to the lanelet best aligned with the object.
+  const auto rank = [&](std::size_t i) {
+    return std::make_pair(std::max(excess_speeds[i], 0.0), prediction_object.routes[i].first.orientation_difference);
+  };
+  std::vector<std::size_t> order(predictions.size());
+  for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rank(a) < rank(b); });
+  std::vector<std::vector<lanelet::BasicPoint2d>> positions;
+  for (const auto& prediction : predictions) positions.push_back(predictedPositions(prediction));
+  std::vector<std::size_t> kept;
+  for (const std::size_t i : order) {
+    if (std::none_of(kept.begin(), kept.end(), [&](std::size_t k) { return samePath(positions[i], positions[k]); })) {
+      kept.push_back(i);
+    }
+  }
+  std::sort(kept.begin(), kept.end());  // in the order of the routes
+  std::vector<perception_msgs::msg::ObjectStatePrediction> distinct_predictions;
+  std::vector<double> distinct_excess_speeds;
+  for (const std::size_t i : kept) {
+    distinct_predictions.push_back(std::move(predictions[i]));
+    distinct_excess_speeds.push_back(excess_speeds[i]);
+  }
+  predictions = std::move(distinct_predictions);
+  excess_speeds = std::move(distinct_excess_speeds);
 
   // Without any feasible prediction, the one exceeding the limits least counts as feasible, e.g. for an object taking a
   // roundabout slightly faster than the limits allow. This only applies if all predictions merely exceed the motion
