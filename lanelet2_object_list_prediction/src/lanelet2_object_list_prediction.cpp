@@ -66,7 +66,8 @@ lanelet::routing::LaneletPaths oppositeDirectionPaths(const lanelet::ConstLanele
 
 // Chord length to smooth: increase in case of high centerline jitter, decrease for sharp turns
 constexpr double kHeadingChordLengthM = 3.0;
-// Removes centerline steps shorter than about kHeadingMedianHalfWidth - kHeadingChordLengthM = 3 m, keeping sustained turns
+// Removes centerline steps shorter than about kHeadingMedianHalfWidth - kHeadingChordLengthM = 3 m, keeping sustained
+// turns: increase to also remove longer steps, at the cost of flattening S-curves shorter than the window
 constexpr int kHeadingMedianHalfWidth = 6;
 // curvature below which the lanes count as straight between two curves
 constexpr double kStraightCurvature = 0.005;
@@ -1021,8 +1022,9 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
   };
 
   // A yield line the object is too fast to stop at makes a route infeasible, as the object rather takes another route,
-  // e.g. drives straight on instead of turning across priority traffic. Only if no route is feasible this way, the
-  // object is too fast to yield wherever it goes and drives on, ignoring the yield lines closer than its braking distance.
+  // e.g. drives straight on instead of turning across priority traffic. Only if no route is feasible and none runs into a
+  // leader, the object is too fast to yield wherever it goes and drives on, ignoring the yield lines closer than its
+  // braking distance. Running into a leader leads to the fallback instead, as for the least exceeding route below.
   const double braking_distance = speed * speed / (2.0 * max_longitudinal_deceleration_mps2_);  // to stop from the current speed
   std::vector<bool> too_late_to_yield;  // per prediction, whether it stops at a yield line within the braking distance
   for (const auto& [match, lanelet_route] : prediction_object.routes) {
@@ -1031,7 +1033,8 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
     predictions.push_back(std::move(prediction));
     excess_speeds.push_back(excess_speed);
   }
-  if (std::none_of(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return excess_speed <= 0.0; })) {
+  if (std::all_of(excess_speeds.begin(), excess_speeds.end(),
+                  [](double excess_speed) { return excess_speed > 0.0 && std::isfinite(excess_speed); })) {
     for (std::size_t i = 0; i < predictions.size(); ++i) {
       if (!too_late_to_yield[i]) continue;
       const auto& [match, lanelet_route] = prediction_object.routes[i];
