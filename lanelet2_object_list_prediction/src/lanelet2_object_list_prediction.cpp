@@ -174,7 +174,8 @@ std::pair<double, std::vector<std::pair<double, double>>> limitedMotionAlongRout
     }
   }
 
-  double excess_speed = speed - speed_limits.front();
+  // The stop is checked exactly, as the speed limits every meter round it up
+  double excess_speed = std::max(speed - speed_limits.front(), speed - std::sqrt(2.0 * max_deceleration * stop_distance));
 
   // Simulate in small time steps, braking or accelerating towards the next speed limit. Behind a leader, the speed is
   // also limited so that braking reaches the leader's speed `min_distance` behind it, assuming it keeps its speed.
@@ -369,9 +370,9 @@ std::vector<lanelet::BasicPoint2d> predictedPositions(const perception_msgs::msg
 
 // Whether two predictions, given by their positions at each sample, stay within kSamePathMaxDistanceM of each other
 bool samePath(const std::vector<lanelet::BasicPoint2d>& a, const std::vector<lanelet::BasicPoint2d>& b) {
-  return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const auto& p, const auto& q) {
-           return (p - q).squaredNorm() <= kSamePathMaxDistanceM * kSamePathMaxDistanceM;
-         });
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& p, const auto& q) {
+    return (p - q).squaredNorm() <= kSamePathMaxDistanceM * kSamePathMaxDistanceM;
+  });
 }
 
 using BoostPolygon = boost::geometry::model::polygon<OverlayPoint>;
@@ -969,7 +970,7 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
 
   // Prediction along a route, by how much the object is too fast for it, and the distance to where it stops to yield.
   // Yield lines closer than `min_stop_distance` are ignored.
-  const auto predict_route = [&](const auto& match, const lanelet::routing::LaneletPath& lanelet_route,
+  const auto predict_route = [&](const LaneletMatch& match, const lanelet::routing::LaneletPath& lanelet_route,
                                  double min_stop_distance) {
     // Distance to stop at a yield line for conflicting priority traffic
     const double stop_distance = yielding_enable_ && !match.opposite_direction
@@ -1009,7 +1010,7 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
                                                             motion[sample_index].first, motion[sample_index].second, lane_offset,
                                                             base_time, sample_index));
     }
-    return std::make_tuple(prediction, excess_speed, stop_distance);
+    return std::make_tuple(std::move(prediction), excess_speed, stop_distance);
   };
 
   // A yield line the object is too fast to stop at makes a route infeasible, as the object rather takes another route,
@@ -1020,10 +1021,7 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
   for (const auto& [match, lanelet_route] : prediction_object.routes) {
     auto [prediction, excess_speed, stop_distance] = predict_route(match, lanelet_route, 0.0);
     too_late_to_yield.push_back(stop_distance < braking_distance);
-    if (too_late_to_yield.back()) {
-      excess_speed = std::max(excess_speed, speed - std::sqrt(2.0 * max_longitudinal_deceleration_mps2_ * stop_distance));
-    }
-    predictions.push_back(prediction);
+    predictions.push_back(std::move(prediction));
     excess_speeds.push_back(excess_speed);
   }
   if (std::none_of(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return excess_speed <= 0.0; })) {
