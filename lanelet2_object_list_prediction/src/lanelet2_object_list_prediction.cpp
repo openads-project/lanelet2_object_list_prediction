@@ -271,8 +271,15 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
       for (std::size_t j = 0; j < route.size(); ++j) {
         if (lanelet_ends[j] > stop_arc_length && !is_priority(route[j])) conflict_area.push_back(route[j]);
       }
-      const auto in = [](const lanelet::ConstLanelets& lanelets, const lanelet::BasicPoint2d& point) {
-        return std::any_of(lanelets.begin(), lanelets.end(), [&](const auto& l) { return lanelet::geometry::inside(l, point); });
+      // Whether a point lies in one of the lanelets. Points outside their bounding box, like most points of ego's route, are
+      // rejected quickly.
+      const auto in = [](const lanelet::ConstLanelets& lanelets) {
+        lanelet::BoundingBox2d box;
+        for (const lanelet::ConstLanelet& lanelet : lanelets) box.extend(lanelet::geometry::boundingBox2d(lanelet));
+        return [lanelets, box](const lanelet::BasicPoint2d& point) {
+          return box.contains(point) && std::any_of(lanelets.begin(), lanelets.end(),
+                                                    [&](const auto& l) { return lanelet::geometry::inside(l, point); });
+        };
       };
       const auto overlaps_conflict_area = [&](const lanelet::ConstLanelet& lanelet) {
         return std::any_of(conflict_area.begin(), conflict_area.end(),
@@ -283,8 +290,8 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
       bool conflict = std::any_of(priority_routes.begin(), priority_routes.end(), [&](const auto& other) {
         return std::any_of(std::find_if(other.begin(), other.end(), is_priority), other.end(), overlaps_conflict_area);
       });
-      const auto ego_entry = std::find_if(ego_route.begin(), ego_route.end(), [&](const auto& p) { return in(priority, p); });
-      conflict = conflict || std::any_of(ego_entry, ego_route.end(), [&](const auto& p) { return in(conflict_area, p); });
+      const auto ego_entry = std::find_if(ego_route.begin(), ego_route.end(), in(priority));
+      conflict = conflict || std::any_of(ego_entry, ego_route.end(), in(conflict_area));
       if (conflict) stop_distance = stop_arc_length - front_arc_length;
     }
   }
