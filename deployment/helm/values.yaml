@@ -1,6 +1,6 @@
 openadservice:
   name: lanelet2-object-list-prediction
-  image: ghcr.io/openads-project/lanelet2_object_list_prediction:v2.0.0
+  image: ghcr.io/openads-project/lanelet2_object_list_prediction:v2.1.0
   env:
     # --- name ------
     NAMESPACE: /
