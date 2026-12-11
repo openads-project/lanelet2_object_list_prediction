@@ -56,7 +56,7 @@ flowchart LR
 | `motion_limits.max_lateral_acceleration_mps2` | `float` | `3.0` | Maximum lateral acceleration in m/s^2 of predicted objects in curves |
 | `yielding.enable` | `bool` | `true` | Stop objects at yield lines for conflicting priority traffic, i.e. other objects and ego |
 | `following.enable` | `bool` | `true` | Slow objects down behind leaders ahead on their routes, i.e. other objects and ego |
-| `following.min_distance_m` | `float` | `2.0` | Minimum distance in meters that objects keep to the rear of their leader |
+| `following.min_distance_m` | `float` | `1.0` | Minimum distance in meters that objects keep to the rear of their leader |
 | `lane_coverage_matching.enable` | `bool` | `true` | Match objects to their nearest lanelets if enough of their footprint lies on the lanelet sequence of it, instead of to all lanelets within lanelet_match_max_distance_m |
 | `lane_coverage_matching.min_coverage` | `float` | `0.55` | Minimum share of the object's footprint on the lanelet and its predecessors and successors |
 | `lane_coverage_matching.unusable_area_min_speed_mps` | `float` | `5.0` | Minimum speed in m/s from which the footprint's share on lanelets the object may not use, e.g. a bicycle lane for a car, counts as covered |

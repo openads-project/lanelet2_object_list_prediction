@@ -423,7 +423,7 @@ class Lanelet2ObjectListPrediction : public rclcpp::Node {
   /**
    * @brief Minimum distance in meters that objects keep to the rear of their leader (parameter)
    */
-  double following_min_distance_m_ = 2.0;
+  double following_min_distance_m_ = 1.0;
 
   /**
    * @brief Traffic rules and routing graphs used for lanelet matching and routing, per traffic participant type

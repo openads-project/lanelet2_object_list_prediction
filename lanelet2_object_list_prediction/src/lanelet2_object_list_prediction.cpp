@@ -487,7 +487,7 @@ Lanelet2ObjectListPrediction::Lanelet2ObjectListPrediction() : Node("lanelet2_ob
   this->declareAndLoadParameter("lane_coverage_matching.unusable_area_min_speed_mps",
                                 lane_coverage_matching_unusable_area_min_speed_mps_,
                                 "Minimum speed in m/s from which the footprint's share on lanelets the object may not use, "
-                                "e.g. a bicycle lane for a car, counts as covered; slower objects may be parked there",
+                                "e.g. a bicycle lane for a car, counts as covered",
                                 true, false, false, 0.0, 100.0, 0.1);
   this->setup();
 }
