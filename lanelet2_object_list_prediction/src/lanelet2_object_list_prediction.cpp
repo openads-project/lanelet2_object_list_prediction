@@ -826,10 +826,13 @@ std::vector<Lanelet2ObjectListPrediction::PredictionObject> Lanelet2ObjectListPr
         speed = perception_msgs::object_access::getVelocityMagnitude(prediction_object.object);
       } catch (const std::exception&) {
       }
-      const auto& rules =
-          (pedestrian ? pedestrian_routing_
-                      : (two_wheeler && type != ObjectClassification::MOTORCYCLE ? bicycle_routing_ : vehicle_routing_))
-              .traffic_rules;
+      const ParticipantRouting* own_routing = &vehicle_routing_;
+      if (pedestrian) {
+        own_routing = &pedestrian_routing_;
+      } else if (two_wheeler && type != ObjectClassification::MOTORCYCLE) {
+        own_routing = &bicycle_routing_;
+      }
+      const auto& rules = own_routing->traffic_rules;
       if (speed >= lane_coverage_matching_unusable_area_min_speed_mps_ && !footprint.outer().empty() && rules != nullptr) {
         for (const auto& candidate : candidate_lanelets) {
           if (rules->canPass(candidate.second) || rules->canPass(candidate.second.invert())) continue;
