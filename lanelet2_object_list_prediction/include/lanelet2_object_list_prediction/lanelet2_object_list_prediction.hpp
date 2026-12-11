@@ -337,7 +337,7 @@ class Lanelet2ObjectListPrediction : public rclcpp::Node {
   /**
    * @brief Maximum yaw difference for accepting a lanelet match in degrees (parameter)
    */
-  double lanelet_match_max_yaw_diff_deg_ = 60.0;
+  double lanelet_match_max_yaw_diff_deg_ = 45.0;
 
   /**
    * @brief Whether objects are matched to their nearest lanelets by the share of their footprint on them (parameter)
