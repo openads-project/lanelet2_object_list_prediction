@@ -62,7 +62,9 @@ With `enable: false`, objects do not follow.
 
 Instead of all lanelets within `lanelet_match_max_distance_m`, an object is matched to its nearest lanelets that pass the direction and traffic rule checks: usually the lanelet it lies on, and several where lanelets overlap, e.g. in junctions.
 
-A nearest lanelet only counts if at least `min_coverage` of the object's footprint, its box along the tracker's yaw, lies on it together with the connected lanelets ahead and behind under the footprint. So a vehicle across the joint of two consecutive lanelets counts fully, but not one across the boundary of two neighboring lanes. Objects without a footprint are matched to their nearest lanelets within `lanelet_match_max_distance_m`.
+A nearest lanelet only counts if at least `min_coverage` of the object's footprint, its box along the tracker's yaw, lies on it together with the connected lanelets ahead and behind under the footprint. So a vehicle across the joint of two consecutive lanelets counts fully, but not one across the boundary of two neighboring lanes.
+
+For objects driving at least `unusable_area_min_speed_mps`, the part of the footprint on lanelets they may not use in either direction counts as covered too. That means a car partly or fully on the bicycle lane next to its lane, is still matched to its lane. Slower objects may be parked or stopped there and are not pulled into the lane. Objects without a footprint are matched to their nearest lanelets within `lanelet_match_max_distance_m`.
 
 With `enable: false`, objects are matched to all lanelets within `lanelet_match_max_distance_m`.
 

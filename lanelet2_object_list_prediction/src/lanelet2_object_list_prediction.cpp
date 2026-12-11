@@ -386,20 +386,25 @@ bool samePath(const std::vector<lanelet::BasicPoint2d>& a, const std::vector<lan
 using BoostPolygon = boost::geometry::model::polygon<OverlayPoint>;
 using BoostMultiPolygon = boost::geometry::model::multi_polygon<BoostPolygon>;
 
+BoostMultiPolygon footprintOverlap(const BoostPolygon& footprint, const lanelet::ConstLanelet& lanelet) {
+  BoostPolygon area;
+  for (const auto& point : lanelet.polygon2d().basicPolygon()) area.outer().push_back({point.x(), point.y()});
+  boost::geometry::correct(area);
+  BoostMultiPolygon overlap;
+  boost::geometry::intersection(footprint, area, overlap);
+  return overlap;
+}
+
 // Share of an object's footprint covered by a lanelet and the lanelets connected to it ahead and behind, so that
-// a footprint across lanelet joints counts fully, while neighboring lanes stay separate
+// a footprint across lanelet joints counts fully, while neighboring lanes stay separate. The part on lanelets the
+// object may not use (unusable) counts as covered, as it is no alternative lane, e.g. a bicycle lane next to a car.
 double laneSequenceCoverage(const BoostPolygon& footprint,
                             const lanelet::ConstLanelet& lanelet,
-                            const lanelet::routing::RoutingGraph& graph) {
-  const auto overlap_with = [&footprint](const lanelet::ConstLanelet& other) {
-    BoostPolygon area;
-    for (const auto& point : other.polygon2d().basicPolygon()) area.outer().push_back({point.x(), point.y()});
-    boost::geometry::correct(area);
-    BoostMultiPolygon overlap;
-    boost::geometry::intersection(footprint, area, overlap);
-    return overlap;
-  };
-  BoostMultiPolygon covered = overlap_with(lanelet);
+                            const lanelet::routing::RoutingGraph& graph,
+                            const BoostMultiPolygon& unusable) {
+  const auto overlap_with = [&footprint](const lanelet::ConstLanelet& other) { return footprintOverlap(footprint, other); };
+  BoostMultiPolygon covered;
+  boost::geometry::union_(overlap_with(lanelet), unusable, covered);
   for (const bool ahead : {true, false}) {
     std::vector<lanelet::ConstLanelet> open = {lanelet};
     std::set<lanelet::Id> visited = {lanelet.id()};
@@ -479,6 +484,11 @@ Lanelet2ObjectListPrediction::Lanelet2ObjectListPrediction() : Node("lanelet2_ob
   this->declareAndLoadParameter("lane_coverage_matching.min_coverage", lane_coverage_matching_min_coverage_,
                                 "Minimum share of the object's footprint on the lanelet and its predecessors and successors",
                                 true, false, false, 0.0, 1.0, 0.01);
+  this->declareAndLoadParameter("lane_coverage_matching.unusable_area_min_speed_mps",
+                                lane_coverage_matching_unusable_area_min_speed_mps_,
+                                "Minimum speed in m/s from which the footprint's share on lanelets the object may not use, "
+                                "e.g. a bicycle lane for a car, counts as covered; slower objects may be parked there",
+                                true, false, false, 0.0, 100.0, 0.1);
   this->setup();
 }
 
@@ -808,8 +818,26 @@ std::vector<Lanelet2ObjectListPrediction::PredictionObject> Lanelet2ObjectListPr
     }
 
     // With footprint matching, the nearest matches count (several where lanelets overlap), if enough of
-    // the footprint lies on their lanelet sequence
+    // the footprint lies on their lanelet sequence or, while the object drives, on lanelets it may not use
     if (lane_coverage_matching_enable_ && !matches.empty()) {
+      BoostMultiPolygon unusable;
+      double speed = 0.0;
+      try {
+        speed = perception_msgs::object_access::getVelocityMagnitude(prediction_object.object);
+      } catch (const std::exception&) {
+      }
+      const auto& rules =
+          (pedestrian ? pedestrian_routing_
+                      : (two_wheeler && type != ObjectClassification::MOTORCYCLE ? bicycle_routing_ : vehicle_routing_))
+              .traffic_rules;
+      if (speed >= lane_coverage_matching_unusable_area_min_speed_mps_ && !footprint.outer().empty() && rules != nullptr) {
+        for (const auto& candidate : candidate_lanelets) {
+          if (rules->canPass(candidate.second) || rules->canPass(candidate.second.invert())) continue;
+          BoostMultiPolygon merged;
+          boost::geometry::union_(unusable, footprintOverlap(footprint, candidate.second), merged);
+          unusable = merged;
+        }
+      }
       const double nearest = std::min_element(matches.begin(), matches.end(), [](const auto& a, const auto& b) {
                                return a.distance < b.distance;
                              })->distance;
@@ -817,7 +845,7 @@ std::vector<Lanelet2ObjectListPrediction::PredictionObject> Lanelet2ObjectListPr
                                    [&](const LaneletMatch& match) {
                                      return match.distance > nearest ||
                                             (!footprint.outer().empty() &&
-                                             laneSequenceCoverage(footprint, match.lanelet, *match.routing_graph) <
+                                             laneSequenceCoverage(footprint, match.lanelet, *match.routing_graph, unusable) <
                                                  lane_coverage_matching_min_coverage_);
                                    }),
                     matches.end());

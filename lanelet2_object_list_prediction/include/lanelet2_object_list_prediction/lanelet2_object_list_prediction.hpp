@@ -350,6 +350,11 @@ class Lanelet2ObjectListPrediction : public rclcpp::Node {
   double lane_coverage_matching_min_coverage_ = 0.55;
 
   /**
+   * @brief Minimum speed from which footprint area on lanelets the object may not use counts as covered (parameter)
+   */
+  double lane_coverage_matching_unusable_area_min_speed_mps_ = 5.0;
+
+  /**
    * @brief Prediction horizon in seconds (parameter)
    */
   double prediction_horizon_s_ = 5.0;
