@@ -42,7 +42,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `ll2_map_server_name` | `string` | `"lanelet2_map_server"` | Name of lanelet2_map_server node |
 | `lanelet_match_max_distance_m` | `float` | `0.5` | Maximum distance in meters for matching an object to a lanelet |
-| `lanelet_match_max_yaw_diff_rad` | `float` | `1.57079632679` | Maximum yaw difference in radians for accepting a lanelet match |
+| `lanelet_match_max_yaw_diff_deg` | `float` | `45.0` | Maximum yaw difference in degrees for accepting a lanelet match |
 | `prediction_horizon_s` | `float` | `5.0` | Prediction horizon in seconds |
 | `prediction_sample_interval_s` | `float` | `0.5` | Sampling interval of predicted states in seconds |
 | `unmatched_object_prediction_mode` | `string` | `"kinematic"` | Prediction mode for objects that are not matched to the map |
@@ -56,9 +56,10 @@ flowchart LR
 | `motion_limits.max_lateral_acceleration_mps2` | `float` | `3.0` | Maximum lateral acceleration in m/s^2 of predicted objects in curves |
 | `yielding.enable` | `bool` | `true` | Stop objects at yield lines for conflicting priority traffic, i.e. other objects and ego |
 | `following.enable` | `bool` | `true` | Slow objects down behind leaders ahead on their routes, i.e. other objects and ego |
-| `following.min_distance_m` | `float` | `2.0` | Minimum distance in meters that objects keep to the rear of their leader |
+| `following.min_distance_m` | `float` | `1.0` | Minimum distance in meters that objects keep to the rear of their leader |
 | `lane_coverage_matching.enable` | `bool` | `true` | Match objects to their nearest lanelets if enough of their footprint lies on the lanelet sequence of it, instead of to all lanelets within lanelet_match_max_distance_m |
 | `lane_coverage_matching.min_coverage` | `float` | `0.55` | Minimum share of the object's footprint on the lanelet and its predecessors and successors |
+| `lane_coverage_matching.unusable_area_min_speed_mps` | `float` | `2.0` | Minimum speed in m/s from which the footprint's share on lanelets the object may not use, e.g. a bicycle lane for a car, counts as covered |
 
 ## Launch Files
 
