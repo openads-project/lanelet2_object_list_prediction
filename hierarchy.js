@@ -8,6 +8,7 @@ var hierarchy =
     [ "rclcpp::Node", null, [
       [ "lanelet2_object_list_prediction::Lanelet2ObjectListPrediction", "classlanelet2__object__list__prediction_1_1Lanelet2ObjectListPrediction.html", null ]
     ] ],
+    [ "lanelet2_object_list_prediction::OverlayPoint", "structlanelet2__object__list__prediction_1_1OverlayPoint.html", null ],
     [ "lanelet2_object_list_prediction::Lanelet2ObjectListPrediction::ParticipantRouting", "structlanelet2__object__list__prediction_1_1Lanelet2ObjectListPrediction_1_1ParticipantRouting.html", null ],
     [ "lanelet2_object_list_prediction::Lanelet2ObjectListPrediction::PredictionObject", "structlanelet2__object__list__prediction_1_1Lanelet2ObjectListPrediction_1_1PredictionObject.html", null ],
     [ "std::true_type", null, [

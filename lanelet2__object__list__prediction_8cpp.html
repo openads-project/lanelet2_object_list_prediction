@@ -28,7 +28,7 @@
  <tbody>
  <tr id="projectrow">
   <td id="projectalign">
-   <div id="projectname">lanelet2_object_list_prediction<span id="projectnumber">&#160;v2.0.0</span>
+   <div id="projectname">lanelet2_object_list_prediction<span id="projectnumber">&#160;v2.1.0</span>
    </div>
   </td>
  </tr>
@@ -98,6 +98,7 @@ $(function(){initNavTree('lanelet2__object__list__prediction_8cpp.html',''); ini
 
 <div class="header">
   <div class="summary">
+<a href="#nested-classes">Classes</a> &#124;
 <a href="#namespaces">Namespaces</a> &#124;
 <a href="#func-members">Functions</a>  </div>
   <div class="headertitle"><div class="title">lanelet2_object_list_prediction.cpp File Reference</div></div>
@@ -122,6 +123,7 @@ $(function(){initNavTree('lanelet2__object__list__prediction_8cpp.html',''); ini
 <code>#include &lt;lanelet2_traffic_rules/TrafficRulesFactory.h&gt;</code><br />
 <code>#include &lt;tf2/exceptions.h&gt;</code><br />
 <code>#include &lt;boost/geometry.hpp&gt;</code><br />
+<code>#include &lt;boost/geometry/geometries/register/point.hpp&gt;</code><br />
 <code>#include &lt;<a class="el" href="lanelet2__object__list__prediction_8hpp_source.html">lanelet2_object_list_prediction/lanelet2_object_list_prediction.hpp</a>&gt;</code><br />
 <code>#include &lt;<a class="el" href="utils_8hpp_source.html">lanelet2_object_list_prediction/utils.hpp</a>&gt;</code><br />
 <code>#include &lt;perception_msgs_utils/object_access.hpp&gt;</code><br />
@@ -130,6 +132,11 @@ $(function(){initNavTree('lanelet2__object__list__prediction_8cpp.html',''); ini
 </div>
 <p><a href="lanelet2__object__list__prediction_8cpp_source.html">Go to the source code of this file.</a></p>
 <table class="memberdecls">
+<tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="nested-classes" name="nested-classes"></a>
+Classes</h2></td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structlanelet2__object__list__prediction_1_1OverlayPoint.html">lanelet2_object_list_prediction::OverlayPoint</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+</table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a id="namespaces" name="namespaces"></a>
 Namespaces</h2></td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">namespace &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="namespacelanelet2__object__list__prediction.html">lanelet2_object_list_prediction</a></td></tr>
@@ -171,18 +178,18 @@ Functions</h2></td></tr>
 </dl>
 <dl class="section return"><dt>Returns</dt><dd>process exit code </dd></dl>
 
-<p class="definition">Definition at line <a class="el" href="lanelet2__object__list__prediction_8cpp_source.html#l01152">1152</a> of file <a class="el" href="lanelet2__object__list__prediction_8cpp_source.html">lanelet2_object_list_prediction.cpp</a>.</p>
-<div class="fragment"><div class="line"><span class="lineno"> 1152</span>                                 {</div>
-<div class="line"><span class="lineno"> 1153</span>  rclcpp::init(argc, argv);</div>
-<div class="line"><span class="lineno"> 1154</span>  <span class="keyword">auto</span> node = std::make_shared&lt;lanelet2_object_list_prediction::Lanelet2ObjectListPrediction&gt;();</div>
-<div class="line"><span class="lineno"> 1155</span>  rclcpp::executors::SingleThreadedExecutor executor;</div>
-<div class="line"><span class="lineno"> 1156</span>  RCLCPP_INFO(node-&gt;get_logger(), <span class="stringliteral">&quot;Spinning node &#39;%s&#39; with %s&quot;</span>, node-&gt;get_fully_qualified_name(), <span class="stringliteral">&quot;SingleThreadedExecutor&quot;</span>);</div>
-<div class="line"><span class="lineno"> 1157</span>  executor.add_node(node);</div>
-<div class="line"><span class="lineno"> 1158</span>  executor.spin();</div>
-<div class="line"><span class="lineno"> 1159</span>  rclcpp::shutdown();</div>
-<div class="line"><span class="lineno"> 1160</span> </div>
-<div class="line"><span class="lineno"> 1161</span>  <span class="keywordflow">return</span> 0;</div>
-<div class="line"><span class="lineno"> 1162</span>}</div>
+<p class="definition">Definition at line <a class="el" href="lanelet2__object__list__prediction_8cpp_source.html#l01333">1333</a> of file <a class="el" href="lanelet2__object__list__prediction_8cpp_source.html">lanelet2_object_list_prediction.cpp</a>.</p>
+<div class="fragment"><div class="line"><span class="lineno"> 1333</span>                                 {</div>
+<div class="line"><span class="lineno"> 1334</span>  rclcpp::init(argc, argv);</div>
+<div class="line"><span class="lineno"> 1335</span>  <span class="keyword">auto</span> node = std::make_shared&lt;lanelet2_object_list_prediction::Lanelet2ObjectListPrediction&gt;();</div>
+<div class="line"><span class="lineno"> 1336</span>  rclcpp::executors::SingleThreadedExecutor executor;</div>
+<div class="line"><span class="lineno"> 1337</span>  RCLCPP_INFO(node-&gt;get_logger(), <span class="stringliteral">&quot;Spinning node &#39;%s&#39; with %s&quot;</span>, node-&gt;get_fully_qualified_name(), <span class="stringliteral">&quot;SingleThreadedExecutor&quot;</span>);</div>
+<div class="line"><span class="lineno"> 1338</span>  executor.add_node(node);</div>
+<div class="line"><span class="lineno"> 1339</span>  executor.spin();</div>
+<div class="line"><span class="lineno"> 1340</span>  rclcpp::shutdown();</div>
+<div class="line"><span class="lineno"> 1341</span> </div>
+<div class="line"><span class="lineno"> 1342</span>  <span class="keywordflow">return</span> 0;</div>
+<div class="line"><span class="lineno"> 1343</span>}</div>
 </div><!-- fragment -->
 </div>
 </div>
