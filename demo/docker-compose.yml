@@ -11,7 +11,7 @@ services:
         tracked_object_list_topic:=/simulation/object_list
 
   lanelet2-map-server:
-    image: ghcr.io/openads-project/lanelet2_map_server:v1.2.2
+    image: ghcr.io/openads-project/lanelet2_map_server:v1.2.5
     environment:
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
     command: >
@@ -19,7 +19,7 @@ services:
         namespace:=/localization
 
   bag-replay:
-    image: ghcr.io/openads-project/monitoring:v1.0.0
+    image: ghcr.io/openads-project/monitoring:v26.12.8
     environment:
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
     command: ros2 bag play /rosbag/prediction_town10.mcap --loop --clock
@@ -27,7 +27,7 @@ services:
       - ./rosbag/prediction_town10.mcap:/rosbag/prediction_town10.mcap
 
   rviz:
-    image: ghcr.io/openads-project/monitoring:v1.0.0
+    image: ghcr.io/openads-project/monitoring:v26.12.8
     environment:
       RMW_IMPLEMENTATION: rmw_fastrtps_cpp
       DISPLAY: ${DISPLAY}

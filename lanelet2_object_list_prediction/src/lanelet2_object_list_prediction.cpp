@@ -21,11 +21,22 @@
 #include <lanelet2_traffic_rules/TrafficRulesFactory.h>
 #include <tf2/exceptions.h>
 #include <boost/geometry.hpp>
+#include <boost/geometry/geometries/register/point.hpp>
 #include <lanelet2_object_list_prediction/lanelet2_object_list_prediction.hpp>
 #include <lanelet2_object_list_prediction/utils.hpp>
 #include <perception_msgs_utils/object_access.hpp>
 #include <tf2/time.hpp>
 #include <tf2_perception_msgs/tf2_perception_msgs.hpp>
+
+namespace lanelet2_object_list_prediction {
+// Point for Boost.Geometry polygon overlays, which default-construct points internally: unlike lanelet's Eigen points,
+// it is initialized then
+struct OverlayPoint {
+  double x = 0.0;
+  double y = 0.0;
+};
+}  // namespace lanelet2_object_list_prediction
+BOOST_GEOMETRY_REGISTER_POINT_2D(lanelet2_object_list_prediction::OverlayPoint, double, boost::geometry::cs::cartesian, x, y)
 
 namespace lanelet2_object_list_prediction {
 
@@ -55,13 +66,21 @@ lanelet::routing::LaneletPaths oppositeDirectionPaths(const lanelet::ConstLanele
 
 // Chord length to smooth: increase in case of high centerline jitter, decrease for sharp turns
 constexpr double kHeadingChordLengthM = 3.0;
-// Removes centerline steps shorter than about kHeadingMedianHalfWidth - kHeadingChordLengthM = 3 m, keeping sustained turns
+// Removes centerline steps shorter than about kHeadingMedianHalfWidth - kHeadingChordLengthM = 3 m, keeping sustained
+// turns: increase to also remove longer steps, at the cost of flattening S-curves shorter than the window
 constexpr int kHeadingMedianHalfWidth = 6;
+// curvature below which the lanes count as straight between two curves
+constexpr double kStraightCurvature = 0.005;
 
-// Curvature every meter from `start_arc_length` along a line, from the change of its heading. The heading at
-// each meter is the median over ± kHeadingMedianHalfWidth m, as map centerlines have short sideways steps and kinks, which
-// would otherwise look like sharp curves. Turns of any length are kept, as they change the heading.
-std::vector<double> curvaturesAlongLine(const lanelet::CompoundLineString2d& line, double start_arc_length, std::size_t count) {
+// Curvature every meter from `start_arc_length` along the path that an object of `width` takes through lanes, from the
+// change of the centerline heading. The heading at each meter is the median over ± kHeadingMedianHalfWidth m, as map centerlines have
+// short sideways steps and kinks, which would otherwise look like sharp curves. Turns of any length are kept, as they
+// change the heading.
+std::vector<double> curvaturesAlongLanes(const lanelet::LaneletSequence& lanes,
+                                         double start_arc_length,
+                                         double width,
+                                         std::size_t count) {
+  const lanelet::CompoundLineString2d line = lanes.centerline2d();
   const double length = static_cast<double>(lanelet::geometry::length(line));
   const int half_width = kHeadingMedianHalfWidth;
 
@@ -89,23 +108,50 @@ std::vector<double> curvaturesAlongLine(const lanelet::CompoundLineString2d& lin
     median_headings.push_back(window[half_width]);
   }
 
-  // 3. Curvature at each meter, as the change of the median heading per meter from 1 m before to 1 m after it
+  // 3. Signed curvature at each meter, as the change of the median heading per meter from 1 m before to 1 m after it
   std::vector<double> curvatures(count);
-  for (std::size_t i = 0; i < count; ++i) curvatures[i] = std::abs(median_headings[i + 2] - median_headings[i]) / 2.0;
+  for (std::size_t i = 0; i < count; ++i) curvatures[i] = (median_headings[i + 2] - median_headings[i]) / 2.0;
+
+  // 4. To account for realistic driving behavior it is assumed that drivers take a curve flatter than the centerline,
+  //    from its outer side to the inner side and back, as far as the lanes allow. A curve turning by `turn` over `arc` meters
+  //    of centerline is driven on a circle of radius arc / turn + room / 2 * (1 + cos(turn / 2)) / (1 - cos(turn / 2))
+  //    instead of arc / turn, with `room` the narrowest lane width along it minus the object's width. The curvatures of each
+  //    curve shrink by the ratio of both radii.
+  const lanelet::BasicLineString2d left = lanes.leftBound2d().basicLineString();
+  const lanelet::BasicLineString2d right = lanes.rightBound2d().basicLineString();
+  for (std::size_t first = 0, last = 0; first < count; first = std::max(last, first + 1)) {
+    double turn = 0.0;
+    double room = std::numeric_limits<double>::infinity();
+    for (last = first;
+         last < count && std::abs(curvatures[last]) > kStraightCurvature && curvatures[last] * curvatures[first] > 0.0; ++last) {
+      const lanelet::BasicPoint2d point =
+          lanelet::geometry::interpolatedPointAtDistance(line, start_arc_length + static_cast<double>(last));
+      turn += std::abs(curvatures[last]);
+      room = std::min(room, boost::geometry::distance(point, left) + boost::geometry::distance(point, right) - width);
+    }
+    if (last == first) continue;
+    const double centerline_radius = static_cast<double>(last - first) / turn;
+    const double cos_half_turn = std::cos(std::min(turn, M_PI) / 2.0);
+    const double driven_radius = centerline_radius + std::max(0.0, room) / 2.0 * (1.0 + cos_half_turn) / (1.0 - cos_half_turn);
+    for (std::size_t i = first; i < last; ++i) curvatures[i] *= centerline_radius / driven_radius;
+  }
+  for (double& curvature : curvatures) curvature = std::abs(curvature);
   return curvatures;
 }
 
 constexpr int kSimulationStepsPerSample = 10;  // steps short enough not to skip the speed limits set every meter
 
 // Travel distance and speed at each sample time along a route. Starting at `speed`, the object brakes with at most
-// `max_deceleration` early enough to pass curves with at most `max_lateral_acceleration`, to stop at `stop_distance`
+// `max_deceleration` early enough to pass curves, cut as far as its `width` allows, with at most
+// `max_lateral_acceleration`, to stop at `stop_distance`
 // and to stay `min_distance` behind its leader, and accelerates with at most `max_acceleration` back towards its initial
-// speed. Also returns whether the initial speed allows braking early enough for curves and the stop, and to not run
-// into the leader. `leader` holds the distance to the leader's rear and the leader's speed, at the start and at each
-// sample time.
-std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
+// speed. Also returns by how much the initial speed exceeds the highest speed that allows braking early enough for curves
+// and the stop, feasible if not positive, or infinity if running into the leader cannot be avoided. `leader` holds the
+// distance to the leader's rear and the leader's speed, at the start and at each sample time.
+std::pair<double, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
     const lanelet::routing::LaneletPath& route,
     double start_arc_length,
+    double width,
     double speed,
     double sample_interval,
     std::size_t sample_count,
@@ -118,8 +164,8 @@ std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
   // Speed limit every meter ahead: the curve speed or zero beyond the stop, lowered so that the limits further ahead
   // can be reached by braking
   const auto limit_count = static_cast<std::size_t>(speed * sample_interval * static_cast<double>(sample_count)) + 2;
-  const std::vector<double> curvatures = curvaturesAlongLine(
-      lanelet::LaneletSequence(lanelet::ConstLanelets(route.begin(), route.end())).centerline2d(), start_arc_length, limit_count);
+  const std::vector<double> curvatures = curvaturesAlongLanes(
+      lanelet::LaneletSequence(lanelet::ConstLanelets(route.begin(), route.end())), start_arc_length, width, limit_count);
   std::vector<double> speed_limits(limit_count, speed);
   for (std::size_t i = limit_count; i-- > 0;) {
     speed_limits[i] =
@@ -129,7 +175,8 @@ std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
     }
   }
 
-  bool feasible = speed <= speed_limits.front();
+  // The stop is checked exactly, as the speed limits every meter round it up
+  double excess_speed = std::max(speed - speed_limits.front(), speed - std::sqrt(2.0 * max_deceleration * stop_distance));
 
   // Simulate in small time steps, braking or accelerating towards the next speed limit. Behind a leader, the speed is
   // also limited so that braking reaches the leader's speed `min_distance` behind it, assuming it keeps its speed.
@@ -156,8 +203,11 @@ std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
             std::sqrt(std::max(0.0, std::pow(leader_speed, 2) + 2.0 * max_deceleration * (gap_after_step - min_distance))));
       }
 
-      // Reaching the rear of the leader ahead in the previous step could not be avoided by braking
-      if (gap <= 0.0 && previous_gap > 0.0 && std::isfinite(previous_gap)) feasible = false;
+      // Reaching the rear of the leader ahead in the previous step could not be avoided by braking, unless the object is
+      // slower than the leader, which then cut in
+      if (gap <= 0.0 && previous_gap > 0.0 && std::isfinite(previous_gap) && speed > leader_speed) {
+        excess_speed = std::numeric_limits<double>::infinity();
+      }
       previous_gap = gap;
     }
 
@@ -166,7 +216,7 @@ std::pair<bool, std::vector<std::pair<double, double>>> limitedMotionAlongRoute(
     distance += speed * dt;
     if (step % kSimulationStepsPerSample == 0) motion.emplace_back(distance, speed);
   }
-  return {feasible, motion};
+  return {excess_speed, motion};
 }
 
 constexpr double kStopLineMaxOffsetM = 5.0;  // stop lines further away from a route belong to another branch
@@ -176,8 +226,10 @@ constexpr double kStopLineMaxOffsetM = 5.0;  // stop lines further away from a r
 // before a junction, while its stop line can lie on a following lanelet. Without a stop line, the object stops at the
 // end of the regulated lanelet. It yields if another route or ego's route passes a priority lanelet, i.e. a right-of-way
 // lanelet of the rule or a lanelet following it, and then overlaps a non-priority lanelet of the route beyond the stop.
+// Stops closer than `min_stop_distance` are ignored, e.g. those the object is too fast to yield at.
 double yieldStopDistance(const lanelet::routing::LaneletPath& route,
                          double front_arc_length,
+                         double min_stop_distance,
                          const lanelet::routing::RoutingGraph& routing_graph,
                          const std::vector<lanelet::routing::LaneletPath>& priority_routes,
                          const std::vector<lanelet::BasicPoint2d>& ego_route) {
@@ -205,7 +257,7 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
       } else if (i >= previous.size()) {
         stop_arc_length = lanelet_ends[i - previous.size()];
       }
-      if (stop_arc_length < front_arc_length || stop_arc_length - front_arc_length >= stop_distance) continue;
+      if (stop_arc_length - front_arc_length < min_stop_distance || stop_arc_length - front_arc_length >= stop_distance) continue;
 
       // Priority lanelets, and the conflict area: the non-priority route lanelets beyond the stop
       lanelet::ConstLanelets priority = rule->rightOfWayLanelets();
@@ -220,8 +272,15 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
       for (std::size_t j = 0; j < route.size(); ++j) {
         if (lanelet_ends[j] > stop_arc_length && !is_priority(route[j])) conflict_area.push_back(route[j]);
       }
-      const auto in = [](const lanelet::ConstLanelets& lanelets, const lanelet::BasicPoint2d& point) {
-        return std::any_of(lanelets.begin(), lanelets.end(), [&](const auto& l) { return lanelet::geometry::inside(l, point); });
+      // Whether a point lies in one of the lanelets. Points outside their bounding box, like most points of ego's route, are
+      // rejected quickly.
+      const auto in = [](const lanelet::ConstLanelets& lanelets) {
+        lanelet::BoundingBox2d box;
+        for (const lanelet::ConstLanelet& lanelet : lanelets) box.extend(lanelet::geometry::boundingBox2d(lanelet));
+        return [lanelets, box](const lanelet::BasicPoint2d& point) {
+          return box.contains(point) && std::any_of(lanelets.begin(), lanelets.end(),
+                                                    [&](const auto& l) { return lanelet::geometry::inside(l, point); });
+        };
       };
       const auto overlaps_conflict_area = [&](const lanelet::ConstLanelet& lanelet) {
         return std::any_of(conflict_area.begin(), conflict_area.end(),
@@ -232,8 +291,8 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
       bool conflict = std::any_of(priority_routes.begin(), priority_routes.end(), [&](const auto& other) {
         return std::any_of(std::find_if(other.begin(), other.end(), is_priority), other.end(), overlaps_conflict_area);
       });
-      const auto ego_entry = std::find_if(ego_route.begin(), ego_route.end(), [&](const auto& p) { return in(priority, p); });
-      conflict = conflict || std::any_of(ego_entry, ego_route.end(), [&](const auto& p) { return in(conflict_area, p); });
+      const auto ego_entry = std::find_if(ego_route.begin(), ego_route.end(), in(priority));
+      conflict = conflict || std::any_of(ego_entry, ego_route.end(), in(conflict_area));
       if (conflict) stop_distance = stop_arc_length - front_arc_length;
     }
   }
@@ -243,10 +302,12 @@ double yieldStopDistance(const lanelet::routing::LaneletPath& route,
 // Distance along `route` from the follower's front at `front_arc_length` to the rear of the closest leader, and that
 // leader's speed, at the start and at each sample time; infinite distance while there is no leader. A leader is on the
 // route while it is inside the route's lanelets and its yaw differs from the centerline's by at most `max_yaw_diff`, as
-// for matching objects to lanelets, so traffic crossing or against the route is not followed. It must start ahead of
-// the follower's front. Returns an empty vector if no leader is ever on the route.
+// for matching objects to lanelets, so traffic crossing or against the route is not followed. When it is first on the
+// route, it must be ahead of the farthest the follower's front can be by then, `max_travel_per_sample` per sample, as
+// predictions never get faster than the current speed. Returns an empty vector if no leader is ever on the route.
 std::vector<std::pair<double, double>> closestLeaderAlongRoute(const lanelet::routing::LaneletPath& route,
                                                                double front_arc_length,
+                                                               double max_travel_per_sample,
                                                                const std::vector<Leader>& leaders,
                                                                const perception_msgs::msg::Object* follower,
                                                                std::size_t sample_count,
@@ -261,6 +322,7 @@ std::vector<std::pair<double, double>> closestLeaderAlongRoute(const lanelet::ro
   bool any_leader = false;
   for (const Leader& leader : leaders) {
     if (leader.object == follower) continue;  // an object does not follow its own predictions
+    bool entered = false;                     // whether the leader was on the route at an earlier sample time
     for (std::size_t sample = 0; sample < leader.positions.size() && sample < closest.size(); ++sample) {
       // Distance along the route to the leader's rear, if the leader is on the route and heads along it
       const lanelet::BasicPoint2d& position = leader.positions[sample];
@@ -273,9 +335,11 @@ std::vector<std::pair<double, double>> closestLeaderAlongRoute(const lanelet::ro
         }
       }
 
-      // A leader that starts behind or beside the follower is never followed, and positions behind the follower's
-      // start are skipped. Otherwise, the leader counts if it is the closest one at this sample time.
-      if (distance && *distance <= 0.0 && sample == 0) break;
+      // A leader that enters the route where the follower may already be, i.e. behind or beside it, is never followed,
+      // e.g. when catching up from behind or turning in behind it, and positions behind the follower's start are skipped.
+      // Otherwise, the leader counts if it is the closest one at this sample time.
+      if (distance && !entered && *distance <= max_travel_per_sample * static_cast<double>(sample)) break;
+      entered = entered || distance.has_value();
       if (!distance || *distance <= 0.0 || *distance >= closest[sample].first) continue;
       closest[sample] = {*distance, leader.speeds[sample]};
       any_leader = true;
@@ -298,23 +362,49 @@ double relativeLaneOffset(const lanelet::ConstLanelet& lanelet, const lanelet::B
   return half_width > 0.0 ? std::clamp(arc.distance / half_width, -1.0, 1.0) : 0.0;
 }
 
-using BoostPolygon = boost::geometry::model::polygon<lanelet::BasicPoint2d>;
+// Predictions this close at every sample show the same path: half a typical lane width, so they stay in the same lane
+constexpr double kSamePathMaxDistanceM = 1.5;
+
+// Position at each sample of a prediction
+std::vector<lanelet::BasicPoint2d> predictedPositions(const perception_msgs::msg::ObjectStatePrediction& prediction) {
+  std::vector<lanelet::BasicPoint2d> positions;
+  positions.reserve(prediction.states.size());
+  for (const perception_msgs::msg::ObjectState& state : prediction.states) {
+    const geometry_msgs::msg::Point position = perception_msgs::object_access::getPosition(state);
+    positions.emplace_back(position.x, position.y);
+  }
+  return positions;
+}
+
+// Whether two predictions, given by their positions at each sample, stay within kSamePathMaxDistanceM of each other
+bool samePath(const std::vector<lanelet::BasicPoint2d>& a, const std::vector<lanelet::BasicPoint2d>& b) {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const auto& p, const auto& q) {
+    return (p - q).squaredNorm() <= kSamePathMaxDistanceM * kSamePathMaxDistanceM;
+  });
+}
+
+using BoostPolygon = boost::geometry::model::polygon<OverlayPoint>;
 using BoostMultiPolygon = boost::geometry::model::multi_polygon<BoostPolygon>;
 
-// Share of a objects area covered by a lanelet and the lanelets connected to it ahead and behindlocaloc, so that
-// a footprint across lanelet joints counts fully, while neighboring lanes stay separate
+BoostMultiPolygon footprintOverlap(const BoostPolygon& footprint, const lanelet::ConstLanelet& lanelet) {
+  BoostPolygon area;
+  for (const auto& point : lanelet.polygon2d().basicPolygon()) area.outer().push_back({point.x(), point.y()});
+  boost::geometry::correct(area);
+  BoostMultiPolygon overlap;
+  boost::geometry::intersection(footprint, area, overlap);
+  return overlap;
+}
+
+// Share of an object's footprint covered by a lanelet and the lanelets connected to it ahead and behind, so that
+// a footprint across lanelet joints counts fully, while neighboring lanes stay separate. The part on lanelets the
+// object may not use (unusable) counts as covered, as it is no alternative lane, e.g. a bicycle lane next to a car.
 double laneSequenceCoverage(const BoostPolygon& footprint,
                             const lanelet::ConstLanelet& lanelet,
-                            const lanelet::routing::RoutingGraph& graph) {
-  const auto overlap_with = [&footprint](const lanelet::ConstLanelet& other) {
-    BoostPolygon area;
-    for (const auto& point : other.polygon2d().basicPolygon()) area.outer().push_back(point);
-    boost::geometry::correct(area);
-    BoostMultiPolygon overlap;
-    boost::geometry::intersection(footprint, area, overlap);
-    return overlap;
-  };
-  BoostMultiPolygon covered = overlap_with(lanelet);
+                            const lanelet::routing::RoutingGraph& graph,
+                            const BoostMultiPolygon& unusable) {
+  const auto overlap_with = [&footprint](const lanelet::ConstLanelet& other) { return footprintOverlap(footprint, other); };
+  BoostMultiPolygon covered;
+  boost::geometry::union_(overlap_with(lanelet), unusable, covered);
   for (const bool ahead : {true, false}) {
     std::vector<lanelet::ConstLanelet> open = {lanelet};
     std::set<lanelet::Id> visited = {lanelet.id()};
@@ -343,9 +433,9 @@ Lanelet2ObjectListPrediction::Lanelet2ObjectListPrediction() : Node("lanelet2_ob
   this->declareAndLoadParameter("lanelet_match_max_distance_m", lanelet_match_max_distance_m_,
                                 "Maximum distance in meters for matching an object to a lanelet", true, false, false, 0.0, 100.0,
                                 0.1);
-  this->declareAndLoadParameter("lanelet_match_max_yaw_diff_rad", lanelet_match_max_yaw_diff_rad_,
-                                "Maximum yaw difference in radians for accepting a lanelet match", true, false, false, 0.0,
-                                3.14159265359);
+  this->declareAndLoadParameter("lanelet_match_max_yaw_diff_deg", lanelet_match_max_yaw_diff_deg_,
+                                "Maximum yaw difference in degrees for accepting a lanelet match", true, false, false, 0.0, 180.0,
+                                1.0);
   this->declareAndLoadParameter("prediction_horizon_s", prediction_horizon_s_, "Prediction horizon in seconds", true, false,
                                 false, 0.1, 60.0, 0.1);
   this->declareAndLoadParameter("prediction_sample_interval_s", prediction_sample_interval_s_,
@@ -394,6 +484,11 @@ Lanelet2ObjectListPrediction::Lanelet2ObjectListPrediction() : Node("lanelet2_ob
   this->declareAndLoadParameter("lane_coverage_matching.min_coverage", lane_coverage_matching_min_coverage_,
                                 "Minimum share of the object's footprint on the lanelet and its predecessors and successors",
                                 true, false, false, 0.0, 1.0, 0.01);
+  this->declareAndLoadParameter("lane_coverage_matching.unusable_area_min_speed_mps",
+                                lane_coverage_matching_unusable_area_min_speed_mps_,
+                                "Minimum speed in m/s from which the footprint's share on lanelets the object may not use, "
+                                "e.g. a bicycle lane for a car, counts as covered",
+                                true, false, false, 0.0, 100.0, 0.1);
   this->setup();
 }
 
@@ -648,7 +743,8 @@ std::vector<Lanelet2ObjectListPrediction::PredictionObject> Lanelet2ObjectListPr
         const lanelet::BasicPoint2d left(-std::sin(yaw), std::cos(yaw));
         const lanelet::BasicPoint2d center = position_2d + offset.x * forward + offset.y * left;
         for (const auto& [f, l] : {std::pair{0.5, 0.5}, {0.5, -0.5}, {-0.5, -0.5}, {-0.5, 0.5}}) {
-          footprint.outer().push_back(center + f * length * forward + l * width * left);
+          const lanelet::BasicPoint2d corner = center + f * length * forward + l * width * left;
+          footprint.outer().push_back({corner.x(), corner.y()});
         }
         boost::geometry::correct(footprint);
         if (boost::geometry::area(footprint) > 0.0) {
@@ -684,7 +780,7 @@ std::vector<Lanelet2ObjectListPrediction::PredictionObject> Lanelet2ObjectListPr
         orientation_difference = lanelet_difference;
       }
 
-      if (orientation_difference > lanelet_match_max_yaw_diff_rad_) {
+      if (orientation_difference > lanelet_match_max_yaw_diff_deg_ * M_PI / 180.0) {
         continue;
       }
 
@@ -722,8 +818,29 @@ std::vector<Lanelet2ObjectListPrediction::PredictionObject> Lanelet2ObjectListPr
     }
 
     // With footprint matching, the nearest matches count (several where lanelets overlap), if enough of
-    // the footprint lies on their lanelet sequence
+    // the footprint lies on their lanelet sequence or, while the object drives, on lanelets it may not use
     if (lane_coverage_matching_enable_ && !matches.empty()) {
+      BoostMultiPolygon unusable;
+      double speed = 0.0;
+      try {
+        speed = perception_msgs::object_access::getVelocityMagnitude(prediction_object.object);
+      } catch (const std::exception&) {
+      }
+      const ParticipantRouting* own_routing = &vehicle_routing_;
+      if (pedestrian) {
+        own_routing = &pedestrian_routing_;
+      } else if (two_wheeler && type != ObjectClassification::MOTORCYCLE) {
+        own_routing = &bicycle_routing_;
+      }
+      const auto& rules = own_routing->traffic_rules;
+      if (speed >= lane_coverage_matching_unusable_area_min_speed_mps_ && !footprint.outer().empty() && rules != nullptr) {
+        for (const auto& candidate : candidate_lanelets) {
+          if (rules->canPass(candidate.second) || rules->canPass(candidate.second.invert())) continue;
+          BoostMultiPolygon merged;
+          boost::geometry::union_(unusable, footprintOverlap(footprint, candidate.second), merged);
+          unusable = merged;
+        }
+      }
       const double nearest = std::min_element(matches.begin(), matches.end(), [](const auto& a, const auto& b) {
                                return a.distance < b.distance;
                              })->distance;
@@ -731,7 +848,7 @@ std::vector<Lanelet2ObjectListPrediction::PredictionObject> Lanelet2ObjectListPr
                                    [&](const LaneletMatch& match) {
                                      return match.distance > nearest ||
                                             (!footprint.outer().empty() &&
-                                             laneSequenceCoverage(footprint, match.lanelet, *match.routing_graph) <
+                                             laneSequenceCoverage(footprint, match.lanelet, *match.routing_graph, unusable) <
                                                  lane_coverage_matching_min_coverage_);
                                    }),
                     matches.end());
@@ -867,14 +984,17 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
     const std::vector<Leader>& leaders,
     const builtin_interfaces::msg::Time& base_time) const {
   std::vector<perception_msgs::msg::ObjectStatePrediction> predictions;
+  std::vector<double> excess_speeds;  // per prediction, by how much the object is too fast for it
   double speed = 0.0;
   double front_offset = 0.0;  // from the object's position to its front
+  double width = 0.0;
   try {
     speed = perception_msgs::object_access::getVelocityMagnitude(prediction_object.object);
+    width = perception_msgs::object_access::getWidth(prediction_object.object);
     front_offset = 0.5 * perception_msgs::object_access::getLength(prediction_object.object) +
                    prediction_object.object.state.reference_point.translation_to_geometric_center.x;
   } catch (const std::exception& ex) {
-    RCLCPP_DEBUG(this->get_logger(), "Could not read velocity or length for lanelet prediction: %s", ex.what());
+    RCLCPP_DEBUG(this->get_logger(), "Could not read velocity, width or length for lanelet prediction: %s", ex.what());
   }
   const std::size_t sample_count = getPredictionSampleCount();
   const double max_travel_distance = speed * prediction_sample_interval_s_ * static_cast<double>(sample_count);
@@ -887,29 +1007,31 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
     for (const auto& route : other.routes) priority_routes.push_back(route.second);
   }
 
-  for (const auto& [match, lanelet_route] : prediction_object.routes) {
+  // Prediction along a route, by how much the object is too fast for it, and the distance to where it stops to yield.
+  // Yield lines closer than `min_stop_distance` are ignored.
+  const auto predict_route = [&](const LaneletMatch& match, const lanelet::routing::LaneletPath& lanelet_route,
+                                 double min_stop_distance) {
     // Distance to stop at a yield line for conflicting priority traffic
     const double stop_distance = yielding_enable_ && !match.opposite_direction
-                                     ? yieldStopDistance(lanelet_route, match.start_arc_length + front_offset,
+                                     ? yieldStopDistance(lanelet_route, match.start_arc_length + front_offset, min_stop_distance,
                                                          *match.routing_graph, priority_routes, ego_route)
                                      : std::numeric_limits<double>::infinity();
 
     // Closest leader ahead on the route
     const std::vector<std::pair<double, double>> leader =
-        closestLeaderAlongRoute(lanelet_route, match.start_arc_length + front_offset, leaders, &prediction_object.object,
-                                sample_count, lanelet_match_max_yaw_diff_rad_);
+        closestLeaderAlongRoute(lanelet_route, match.start_arc_length + front_offset, speed * prediction_sample_interval_s_,
+                                leaders, &prediction_object.object, sample_count, lanelet_match_max_yaw_diff_deg_ * M_PI / 180.0);
 
     // Travel distance and speed at each sample
-    bool feasible = true;
+    double excess_speed = 0.0;
     std::vector<std::pair<double, double>> motion;
     if ((motion_limits_enable_ || std::isfinite(stop_distance) || !leader.empty()) &&
         max_travel_distance > std::numeric_limits<double>::epsilon()) {
-      std::tie(feasible, motion) = limitedMotionAlongRoute(
-          lanelet_route, match.start_arc_length, speed, prediction_sample_interval_s_, sample_count,
+      std::tie(excess_speed, motion) = limitedMotionAlongRoute(
+          lanelet_route, match.start_arc_length, width, speed, prediction_sample_interval_s_, sample_count,
           motion_limits_enable_ ? motion_limits_max_lateral_acceleration_mps2_ : std::numeric_limits<double>::infinity(),
           max_longitudinal_acceleration_mps2_, max_longitudinal_deceleration_mps2_, stop_distance, leader,
           following_min_distance_m_);
-      if (!feasible && infeasible_prediction_probability_ <= 0.0) continue;  // not published without probability
     } else {
       for (std::size_t sample_index = 0; sample_index < sample_count; ++sample_index) {
         motion.emplace_back(speed * prediction_sample_interval_s_ * static_cast<double>(sample_index + 1), speed);
@@ -927,8 +1049,64 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
                                                             motion[sample_index].first, motion[sample_index].second, lane_offset,
                                                             base_time, sample_index));
     }
-    prediction.probability = feasible ? 1.0 : 0.0;  // marks feasibility until the probabilities are assigned below
-    predictions.push_back(prediction);
+    return std::make_tuple(std::move(prediction), excess_speed, stop_distance);
+  };
+
+  // A yield line the object is too fast to stop at makes a route infeasible, as the object rather takes another route,
+  // e.g. drives straight on instead of turning across priority traffic. Only if no route is feasible and none runs into a
+  // leader, the object is too fast to yield wherever it goes and drives on, ignoring the yield lines closer than its
+  // braking distance. Running into a leader leads to the fallback instead, as for the least exceeding route below.
+  const double braking_distance = speed * speed / (2.0 * max_longitudinal_deceleration_mps2_);  // to stop from the current speed
+  std::vector<bool> too_late_to_yield;  // per prediction, whether it stops at a yield line within the braking distance
+  for (const auto& [match, lanelet_route] : prediction_object.routes) {
+    auto [prediction, excess_speed, stop_distance] = predict_route(match, lanelet_route, 0.0);
+    too_late_to_yield.push_back(stop_distance < braking_distance);
+    predictions.push_back(std::move(prediction));
+    excess_speeds.push_back(excess_speed);
+  }
+  if (std::all_of(excess_speeds.begin(), excess_speeds.end(),
+                  [](double excess_speed) { return excess_speed > 0.0 && std::isfinite(excess_speed); })) {
+    for (std::size_t i = 0; i < predictions.size(); ++i) {
+      if (!too_late_to_yield[i]) continue;
+      const auto& [match, lanelet_route] = prediction_object.routes[i];
+      std::tie(predictions[i], excess_speeds[i], std::ignore) = predict_route(match, lanelet_route, braking_distance);
+    }
+  }
+
+  // Predictions within kSamePathMaxDistanceM of each other show the same path, e.g. routes branching beyond the horizon
+  // or matches on overlapping lanelets. Each path is kept once and gets one share of the probability. The most feasible
+  // prediction is kept, on a tie the one matched to the lanelet best aligned with the object.
+  const auto rank = [&](std::size_t i) {
+    return std::make_pair(std::max(excess_speeds[i], 0.0), prediction_object.routes[i].first.orientation_difference);
+  };
+  std::vector<std::size_t> order(predictions.size());
+  for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rank(a) < rank(b); });
+  std::vector<std::vector<lanelet::BasicPoint2d>> positions;
+  for (const auto& prediction : predictions) positions.push_back(predictedPositions(prediction));
+  std::vector<std::size_t> kept;
+  for (const std::size_t i : order) {
+    if (std::none_of(kept.begin(), kept.end(), [&](std::size_t k) { return samePath(positions[i], positions[k]); })) {
+      kept.push_back(i);
+    }
+  }
+  std::sort(kept.begin(), kept.end());  // in the order of the routes
+  std::vector<perception_msgs::msg::ObjectStatePrediction> distinct_predictions;
+  std::vector<double> distinct_excess_speeds;
+  for (const std::size_t i : kept) {
+    distinct_predictions.push_back(std::move(predictions[i]));
+    distinct_excess_speeds.push_back(excess_speeds[i]);
+  }
+  predictions = std::move(distinct_predictions);
+  excess_speeds = std::move(distinct_excess_speeds);
+
+  // Without any feasible prediction, the one exceeding the limits least counts as feasible, e.g. for an object taking a
+  // roundabout slightly faster than the limits allow. This only applies if all predictions merely exceed the motion
+  // limits: if one runs into a leader, another route that only exceeds them is not more likely to be taken.
+  const auto least_excess_speed = std::min_element(excess_speeds.begin(), excess_speeds.end());
+  if (std::all_of(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return std::isfinite(excess_speed); }) &&
+      least_excess_speed != excess_speeds.end()) {
+    *least_excess_speed = std::min(*least_excess_speed, 0.0);
   }
 
   // Infeasible predictions get the configured probability, feasible ones share the rest equally. Infeasible predictions
@@ -936,13 +1114,16 @@ std::vector<perception_msgs::msg::ObjectStatePrediction> Lanelet2ObjectListPredi
   // prediction instead.
   const auto count = static_cast<double>(predictions.size());
   const auto feasible_count = static_cast<double>(
-      std::count_if(predictions.begin(), predictions.end(), [](const auto& prediction) { return prediction.probability > 0.0; }));
+      std::count_if(excess_speeds.begin(), excess_speeds.end(), [](double excess_speed) { return excess_speed <= 0.0; }));
   if (feasible_count == 0.0) return {};
   const double infeasible_probability = std::min(infeasible_prediction_probability_, 1.0 / count);
   const double feasible_probability = (1.0 - (count - feasible_count) * infeasible_probability) / feasible_count;
-  for (perception_msgs::msg::ObjectStatePrediction& prediction : predictions) {
-    prediction.probability = prediction.probability > 0.0 ? feasible_probability : infeasible_probability;
+  for (std::size_t i = 0; i < predictions.size(); ++i) {
+    predictions[i].probability = excess_speeds[i] <= 0.0 ? feasible_probability : infeasible_probability;
   }
+  predictions.erase(std::remove_if(predictions.begin(), predictions.end(),
+                                   [](const auto& prediction) { return prediction.probability <= 0.0; }),
+                    predictions.end());
   return predictions;
 }
 

@@ -335,9 +335,9 @@ class Lanelet2ObjectListPrediction : public rclcpp::Node {
   double lanelet_match_max_distance_m_ = 0.5;
 
   /**
-   * @brief Maximum yaw difference for accepting a lanelet match in radians (parameter)
+   * @brief Maximum yaw difference for accepting a lanelet match in degrees (parameter)
    */
-  double lanelet_match_max_yaw_diff_rad_ = 1.57079632679;
+  double lanelet_match_max_yaw_diff_deg_ = 45.0;
 
   /**
    * @brief Whether objects are matched to their nearest lanelets by the share of their footprint on them (parameter)
@@ -348,6 +348,11 @@ class Lanelet2ObjectListPrediction : public rclcpp::Node {
    * @brief Minimum share of the footprint on the nearest lanelet and its predecessors and successors (parameter)
    */
   double lane_coverage_matching_min_coverage_ = 0.55;
+
+  /**
+   * @brief Minimum speed from which footprint area on lanelets the object may not use counts as covered (parameter)
+   */
+  double lane_coverage_matching_unusable_area_min_speed_mps_ = 2.0;
 
   /**
    * @brief Prediction horizon in seconds (parameter)
@@ -418,7 +423,7 @@ class Lanelet2ObjectListPrediction : public rclcpp::Node {
   /**
    * @brief Minimum distance in meters that objects keep to the rear of their leader (parameter)
    */
-  double following_min_distance_m_ = 2.0;
+  double following_min_distance_m_ = 1.0;
 
   /**
    * @brief Traffic rules and routing graphs used for lanelet matching and routing, per traffic participant type
